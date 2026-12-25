@@ -17,19 +17,10 @@ Notes: [`docs/`](docs/) — tool calling, streaming, caching, Rust concepts.
 
 ## Setup
 
-### Linux / macOS
-
-- Install Rust (edition 2024) via [rustup](https://rustup.rs/).
+- Install Rust (edition 2024) via [rustup](https://rustup.rs/) (MSVC toolchain on Windows).
 - Install [Ollama](https://ollama.com/) locally, or use [OpenRouter](https://openrouter.ai/) / any OpenAI-compatible endpoint.
-- Run the `cargo run -p ...` commands from the repo root.
-- End REPL input with Ctrl-D, or type `/quit`.
-
-### Windows
-
-- Install Rust via [rustup](https://rustup.rs/) (select the MSVC toolchain).
-- Install [Ollama for Windows](https://ollama.com/download/windows), or point `--base-url` at a remote host.
-- Run the same `cargo run -p ...` commands from PowerShell or cmd.
-- End REPL input with Ctrl-Z, Enter, or type `/quit`.
+- Run the `cargo run -p ...` commands from the repo root (PowerShell/cmd work too).
+- End REPL input with Ctrl-D / Ctrl-Z or type `/quit`.
 
 ### Config
 
