@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = [
+    "stages/1-single-request",
+    "stages/2-tool-calling",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+chrono = "0.4"
+chrono-tz = "0.10"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+reqwest = { version = "0.13.5", features = ["json"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
