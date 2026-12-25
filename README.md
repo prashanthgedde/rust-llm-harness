@@ -22,17 +22,21 @@ Planned: web search.
 - Run the `cargo run -p ...` commands from the repo root.
 - End REPL input with Ctrl-D, or type `/quit`.
 
-Config via flags or env: `LLM_BASE_URL` (default `http://localhost:11434/v1`),
-`LLM_MODEL` (required), `LLM_API_KEY` (needed for OpenRouter, not Ollama),
-`LLM_TIMEZONE` (stage 2+, default `Asia/Kolkata`), `LLM_THINK` (stage 4, default `true`).
-`LLM_LOG=1` logs full requests/responses and tool calls to stderr.
-
 ### Windows
 
 - Install Rust via [rustup](https://rustup.rs/) (select the MSVC toolchain).
 - Install [Ollama for Windows](https://ollama.com/download/windows), or point `--base-url` at a remote host.
 - Run the same `cargo run -p ...` commands from PowerShell or cmd.
 - End REPL input with Ctrl-Z, Enter, or type `/quit`.
+
+### Config
+
+- `--base-url` / `LLM_BASE_URL` — default `http://localhost:11434/v1`
+- `--model` / `LLM_MODEL` — required
+- `--api-key` / `LLM_API_KEY` — needed for OpenRouter, not Ollama
+- `--timezone` / `LLM_TIMEZONE` — stage 2+, default `Asia/Kolkata`
+- `--think` / `LLM_THINK` — stage 4, default `true`
+- `LLM_LOG=1` — logs full requests/responses and tool calls to stderr
 
 ## Run
 
