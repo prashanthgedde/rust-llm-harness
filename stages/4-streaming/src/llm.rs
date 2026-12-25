@@ -1,0 +1,243 @@
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+
+use crate::config::Config;
+use crate::prompt;
+use crate::tools;
+
+/// A reusable connection to an OpenAI-compatible chat-completions endpoint.
+///
+/// Holds the shared HTTP client, the endpoint/model/auth settings, and the
+/// running conversation history so follow-up prompts have context.
+pub struct Llm {
+    client: reqwest::Client,
+    url: String,
+    model: String,
+    api_key: Option<String>,
+    timezone: String,
+    think: bool,
+    history: Vec<serde_json::Value>,
+}
+
+impl Llm {
+    /// Build an `Llm` from the parsed configuration.
+    pub fn new(config: &Config) -> Result<Self, reqwest::Error> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(300))
+            .build()?;
+
+        let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+
+        Ok(Self {
+            client,
+            url,
+            model: config.model.clone(),
+            api_key: config.api_key.clone(),
+            timezone: config.timezone.clone(),
+            think: config.think,
+            history: vec![prompt::system_message()],
+        })
+    }
+
+    /// A human-readable summary of the current conversation history.
+    ///
+    /// Shows each message's role and a character count, plus the total.
+    /// Token counts are a rough estimate (chars / 4).
+    pub fn context_summary(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("context: {} messages\n", self.history.len()));
+
+        let mut total_chars = 0usize;
+        for (i, message) in self.history.iter().enumerate() {
+            let role = message["role"].as_str().unwrap_or("?");
+            let content = message["content"].as_str().unwrap_or("");
+            let text = if !content.is_empty() {
+                content.to_string()
+            } else if let Some(calls) = message["tool_calls"].as_array() {
+                let names: Vec<&str> = calls
+                    .iter()
+                    .map(|c| c["function"]["name"].as_str().unwrap_or("?"))
+                    .collect();
+                format!("[tool calls: {}]", names.join(", "))
+            } else {
+                String::new()
+            };
+            total_chars += text.chars().count();
+
+            let preview: String = text.chars().take(60).collect();
+            let preview = preview.replace('\n', " ");
+            out.push_str(&format!(
+                "  {i:>2} {role:<9} {:>5} chars  {preview}\n",
+                text.chars().count()
+            ));
+        }
+
+        out.push_str(&format!(
+            "total: {total_chars} chars (~{} tokens)\n",
+            total_chars / 4
+        ));
+        out
+    }
+
+    /// Send a prompt, continuing the conversation, streaming the reply.
+    ///
+    /// Each tool-call round is streamed: text deltas are printed as they
+    /// arrive and the full reply is returned. Tool calls are accumulated from
+    /// the stream, executed, and fed back until the model answers with text.
+    pub async fn send(&mut self, prompt: &str) -> Result<String, Box<dyn std::error::Error>> {
+        self.history
+            .push(serde_json::json!({ "role": "user", "content": prompt }));
+
+        // Cap tool-call rounds so a misbehaving model can't loop forever.
+        for _round in 0..8 {
+            let body = prompt::chat_request_body(&self.model, &self.history, self.think);
+            let (content, tool_calls) = self.stream(&body).await?;
+
+            if tool_calls.is_empty() {
+                self.history.push(serde_json::json!({
+                    "role": "assistant",
+                    "content": content,
+                }));
+                return Ok(content);
+            }
+
+            // Append the assistant's tool-call message, then one tool result per call.
+            self.history.push(serde_json::json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": tool_calls,
+            }));
+
+            for call in &tool_calls {
+                let name = call["function"]["name"].as_str().unwrap_or("");
+                let arguments = call["function"]["arguments"].as_str().unwrap_or("{}");
+                let call_id = call["id"].as_str().unwrap_or("");
+
+                if std::env::var_os("LLM_LOG").is_some() {
+                    eprintln!("[llm] tool call: {name}({arguments})");
+                }
+
+                let result = tools::dispatch(name, arguments, &self.timezone)
+                    .unwrap_or_else(|e| format!("error: {e}"));
+
+                if std::env::var_os("LLM_LOG").is_some() {
+                    eprintln!("[llm] tool result: {result}");
+                }
+
+                self.history.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": result,
+                }));
+            }
+        }
+
+        Err("too many tool-call rounds".into())
+    }
+
+    /// POST a streaming request and collect the reply text and any tool calls.
+    ///
+    /// Reads server-sent events (`data: {...}` lines), prints content deltas
+    /// to stdout as they arrive, and returns the accumulated content plus the
+    /// tool calls (assembled from their streamed fragments).
+    async fn stream(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<(String, Vec<serde_json::Value>), Box<dyn std::error::Error>> {
+        if std::env::var_os("LLM_LOG").is_some() {
+            eprintln!("[llm] request -> {}", self.url);
+            eprintln!("[llm] request body: {}", body);
+        }
+
+        let mut request = self.client.post(&self.url).json(body);
+        if let Some(api_key) = &self.api_key {
+            request = request.bearer_auth(api_key);
+        }
+
+        let started = Instant::now();
+        let response = request.send().await?;
+        let status = response.status();
+
+        if !status.is_success() {
+            let text = response.text().await?;
+            return Err(format!("HTTP {status}: {text}").into());
+        }
+
+        let mut stream = response.bytes_stream();
+        let mut buffer = String::new();
+        let mut content = String::new();
+        let mut tool_calls: BTreeMap<u64, serde_json::Value> = BTreeMap::new();
+
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+
+            // SSE events are separated by newlines; each `data:` line is JSON.
+            while let Some(pos) = buffer.find('\n') {
+                let line = buffer[..pos].trim().to_string();
+                buffer.drain(..=pos);
+
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+
+                let Ok(event) = serde_json::from_str::<serde_json::Value>(data) else {
+                    continue;
+                };
+
+                if let Some(delta) = event["choices"].get(0).and_then(|c| c.get("delta")) {
+                    if let Some(text) = delta["content"].as_str() {
+                        if !text.is_empty() {
+                            content.push_str(text);
+                            print!("{text}");
+                            let _ = std::io::stdout().flush();
+                        }
+                    }
+
+                    if let Some(calls) = delta["tool_calls"].as_array() {
+                        for call in calls {
+                            let index = call["index"].as_u64().unwrap_or(0);
+                            let entry = tool_calls
+                                .entry(index)
+                                .or_insert_with(|| serde_json::json!({
+                                    "id": "",
+                                    "type": "function",
+                                    "function": { "name": "", "arguments": "" },
+                                }));
+
+                            if let Some(id) = call["id"].as_str() {
+                                if !id.is_empty() {
+                                    entry["id"] = serde_json::json!(id);
+                                }
+                            }
+                            if let Some(name) = call["function"]["name"].as_str() {
+                                if !name.is_empty() {
+                                    entry["function"]["name"] = serde_json::json!(name);
+                                }
+                            }
+                            if let Some(args) = call["function"]["arguments"].as_str() {
+                                let existing =
+                                    entry["function"]["arguments"].as_str().unwrap_or("");
+                                entry["function"]["arguments"] =
+                                    serde_json::json!(format!("{existing}{args}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if std::env::var_os("LLM_LOG").is_some() {
+            eprintln!("[llm] stream done in {:.2?}", started.elapsed());
+        }
+
+        Ok((content, tool_calls.into_values().collect()))
+    }
+}
