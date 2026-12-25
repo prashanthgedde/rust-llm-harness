@@ -21,11 +21,9 @@ impl Llm {
             .timeout(Duration::from_secs(300))
             .build()?;
 
-        let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
-
         Ok(Self {
             client,
-            url,
+            url: chat_completions_url(&config.base_url),
             model: config.model.clone(),
             api_key: config.api_key.clone(),
         })
@@ -45,14 +43,95 @@ impl Llm {
         let text = response.text().await?;
 
         if !status.is_success() {
-            return Err(format!("HTTP {status}: {text}").into());
+            return Err(http_error_message(status, &text).into());
         }
 
         let json: serde_json::Value = serde_json::from_str(&text)?;
-        let reply = json["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or("unexpected response format")?;
+        Ok(parse_assistant_reply(&json)?)
+    }
+}
 
-        Ok(reply.to_string())
+/// Build the chat-completions URL from a base URL, normalizing a trailing slash.
+fn chat_completions_url(base_url: &str) -> String {
+    format!("{}/chat/completions", base_url.trim_end_matches('/'))
+}
+
+/// Format a non-2xx HTTP response into the error string returned by [`Llm::send`].
+fn http_error_message(status: reqwest::StatusCode, body: &str) -> String {
+    format!("HTTP {status}: {body}")
+}
+
+/// Extract the assistant message content from a chat-completions JSON body.
+fn parse_assistant_reply(json: &serde_json::Value) -> Result<String, &'static str> {
+    json["choices"][0]["message"]["content"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or("unexpected response format")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn chat_completions_url_strips_trailing_slash() {
+        assert_eq!(
+            chat_completions_url("http://localhost:11434/v1/"),
+            "http://localhost:11434/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn chat_completions_url_without_trailing_slash() {
+        assert_eq!(
+            chat_completions_url("http://localhost:11434/v1"),
+            "http://localhost:11434/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn parse_assistant_reply_reads_content() {
+        let json = serde_json::json!({
+            "choices": [{ "message": { "role": "assistant", "content": "Paris" } }]
+        });
+        assert_eq!(parse_assistant_reply(&json).unwrap(), "Paris");
+    }
+
+    #[test]
+    fn parse_assistant_reply_rejects_empty_choices() {
+        let json = serde_json::json!({ "choices": [] });
+        assert_eq!(
+            parse_assistant_reply(&json).unwrap_err(),
+            "unexpected response format"
+        );
+    }
+
+    #[test]
+    fn parse_assistant_reply_rejects_missing_content() {
+        let json = serde_json::json!({
+            "choices": [{ "message": { "role": "assistant" } }]
+        });
+        assert_eq!(
+            parse_assistant_reply(&json).unwrap_err(),
+            "unexpected response format"
+        );
+    }
+
+    #[test]
+    fn parse_assistant_reply_rejects_null_content() {
+        let json = serde_json::json!({
+            "choices": [{ "message": { "role": "assistant", "content": null } }]
+        });
+        assert_eq!(
+            parse_assistant_reply(&json).unwrap_err(),
+            "unexpected response format"
+        );
+    }
+
+    #[test]
+    fn http_error_message_includes_status_and_body() {
+        let msg = http_error_message(StatusCode::BAD_REQUEST, "{\"error\":\"bad request\"}");
+        assert_eq!(msg, "HTTP 400 Bad Request: {\"error\":\"bad request\"}");
     }
 }
