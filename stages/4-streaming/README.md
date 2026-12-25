@@ -19,6 +19,6 @@ sends `data: {...}` events; `choices[0].delta.content` is printed as it arrives 
 reasoning tokens — faster replies on simple questions.
 
 Meta commands: `/quit` exits, `/context` prints the current history (roles,
-char counts, rough token estimate).
+char counts, tool names, rough token estimate).
 
 Run instructions: root [README](../../README.md#run).

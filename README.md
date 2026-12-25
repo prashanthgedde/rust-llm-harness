@@ -13,6 +13,8 @@ Building a minimal LLM harness in Rust, one concept per stage.
 
 Planned: web search.
 
+Notes: [`docs/`](docs/) — tool calling, streaming, caching, Rust concepts.
+
 ## Setup
 
 ### Linux / macOS
