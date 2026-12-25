@@ -15,8 +15,12 @@ Planned: web search.
 
 ## Setup
 
-Rust (edition 2024, [rustup](https://rustup.rs/)) and an OpenAI-compatible endpoint —
-[Ollama](https://ollama.com/) or [OpenRouter](https://openrouter.ai/).
+### Linux / macOS
+
+- Install Rust (edition 2024) via [rustup](https://rustup.rs/).
+- Install [Ollama](https://ollama.com/) locally, or use [OpenRouter](https://openrouter.ai/) / any OpenAI-compatible endpoint.
+- Run the `cargo run -p ...` commands from the repo root.
+- End REPL input with Ctrl-D, or type `/quit`.
 
 Config via flags or env: `LLM_BASE_URL` (default `http://localhost:11434/v1`),
 `LLM_MODEL` (required), `LLM_API_KEY` (needed for OpenRouter, not Ollama),
