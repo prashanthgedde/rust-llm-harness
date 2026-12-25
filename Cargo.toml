@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "stages/1-single-request",
     "stages/2-tool-calling",
+    "stages/3-context",
 ]
 
 [workspace.package]
