@@ -36,3 +36,17 @@ The capital of France is Paris.
 
 Use `--base-url` to point at a remote host, e.g.
 `--base-url "http://192.168.1.23:11434/v1"`.
+
+### OpenRouter
+
+OpenRouter exposes the same OpenAI-compatible API, so the same code works:
+
+```bash
+cargo run -p stage1-single-request -- \
+  --base-url "https://openrouter.ai/api/v1" \
+  --model "openai/gpt-4o-mini" \
+  --api-key "$LLM_API_KEY" \
+  "What is the capital of France?"
+```
+
+An API key is required (unlike Ollama). See the root README for details.

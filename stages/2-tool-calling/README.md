@@ -33,6 +33,21 @@ cargo run -p stage2-tool-calling -- --model "qwen3.8:27b-q4_K_M"
 cargo run -p stage2-tool-calling -- --model "qwen3.8:27b-q4_K_M" "What time is it?"
 ```
 
+### OpenRouter
+
+The same code works against OpenRouter's OpenAI-compatible endpoint:
+
+```bash
+export LLM_BASE_URL="https://openrouter.ai/api/v1"
+export LLM_API_KEY="sk-or-v1-..."
+export LLM_MODEL="openai/gpt-4o-mini"
+
+cargo run -p stage2-tool-calling --
+```
+
+Tool calling depends on the model; pick a tool-capable model. An API key is
+required (unlike Ollama). See the root README for details.
+
 With `LLM_LOG=1` you'll see the tool call and its result on stderr:
 
 ```
