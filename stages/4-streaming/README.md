@@ -9,7 +9,7 @@ Streams the reply token-by-token and lets you turn model reasoning on/off.
 | `src/tools.rs` | Tool definitions + `dispatch()` |
 | `src/datetime.rs` | Timezone-aware time |
 | `src/render.rs` | `AgentEvent` + terminal renderer (tool tree, `●` reply, footer) |
-| `src/markdown.rs` | Block-buffered `termimad` Markdown decorator over any `Renderer` |
+| `src/markdown.rs` | Zero-dep line-buffered ANSI Markdown decorator over any `Renderer` |
 | `src/llm.rs` | Parses SSE `data:` events, emits render events, assembles streamed tool calls |
 | `src/main.rs` | REPL (`❯ ` prompt); reply streams through the chosen renderer |
 
@@ -23,8 +23,8 @@ stitched together by index. ANSI chrome is gated by `IsTerminal` + `NO_COLOR`.
 reasoning tokens — faster replies on simple questions.
 
 `--render markdown` (default, or `LLM_RENDER=markdown`) wraps the terminal renderer
-and, on a TTY, block-buffers the reply for `termimad`. Use `--render plain` to stream
-raw Markdown. Piped stdout / `NO_COLOR` still pass text through untouched.
+with a zero-dep line-buffered ANSI Markdown decorator on a TTY. Use `--render plain`
+for raw Markdown; pipes / `NO_COLOR` pass text through untouched.
 
 Meta commands: `/quit` exits, `/context` prints the current history (roles,
 char counts, tool names, rough token estimate).

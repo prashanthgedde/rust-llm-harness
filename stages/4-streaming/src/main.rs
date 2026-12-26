@@ -13,40 +13,15 @@ use config::{Config, RenderMode};
 use llm::Llm;
 use markdown::MarkdownRenderer;
 use render::{
-    color_enabled_for_stdout, prepare_oneshot_prompt, write_repl_prompt, AgentEvent, Renderer,
-    TerminalRenderer,
+    color_enabled_for_stdout, prepare_oneshot_prompt, write_repl_prompt, Renderer, TerminalRenderer,
 };
 
-type StdRenderer = TerminalRenderer<std::io::Stdout, std::io::Stderr>;
-
-enum ChosenRenderer {
-    Plain(StdRenderer),
-    Markdown(MarkdownRenderer<StdRenderer>),
-}
-
-impl Renderer for ChosenRenderer {
-    fn render(&mut self, event: AgentEvent) {
-        match self {
-            Self::Plain(r) => r.render(event),
-            Self::Markdown(r) => r.render(event),
-        }
-    }
-}
-
-fn make_renderer(mode: RenderMode) -> ChosenRenderer {
+fn make_renderer(mode: RenderMode) -> Box<dyn Renderer> {
     let terminal = TerminalRenderer::stdout();
     match mode {
-        RenderMode::Plain => ChosenRenderer::Plain(terminal),
+        RenderMode::Plain => Box::new(terminal),
         RenderMode::Markdown => {
-            ChosenRenderer::Markdown(MarkdownRenderer::new(terminal, color_enabled_for_stdout()))
-        }
-    }
-}
-
-impl ChosenRenderer {
-    fn finish(&mut self) {
-        if let Self::Markdown(r) = self {
-            r.finish();
+            Box::new(MarkdownRenderer::new(terminal, color_enabled_for_stdout()))
         }
     }
 }
@@ -61,10 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for prompt in &config.prompts {
         prepare_oneshot_prompt(&mut std::io::stdout(), prompt, color)?;
         let mut renderer = make_renderer(config.render);
-        if let Err(err) = llm.send_with_renderer(prompt, &mut renderer).await {
-            renderer.finish();
-            return Err(err);
-        }
+        llm.send_with_renderer(prompt, &mut *renderer).await?;
     }
 
     // Interactive REPL until `/quit` or EOF.
@@ -91,8 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let mut renderer = make_renderer(config.render);
-        if let Err(err) = llm.send_with_renderer(prompt, &mut renderer).await {
-            renderer.finish();
+        if let Err(err) = llm.send_with_renderer(prompt, &mut *renderer).await {
             eprintln!("Error: {err}");
         }
     }

@@ -96,7 +96,7 @@ impl Llm {
     pub async fn send_with_renderer(
         &mut self,
         prompt: &str,
-        renderer: &mut impl Renderer,
+        renderer: &mut (impl Renderer + ?Sized),
     ) -> Result<String, Box<dyn std::error::Error>> {
         self.history
             .push(serde_json::json!({ "role": "user", "content": prompt }));
@@ -191,7 +191,7 @@ impl Llm {
     async fn stream(
         &self,
         body: &serde_json::Value,
-        renderer: &mut impl Renderer,
+        renderer: &mut (impl Renderer + ?Sized),
     ) -> Result<(String, Vec<serde_json::Value>), Box<dyn std::error::Error>> {
         if std::env::var_os("LLM_LOG").is_some() {
             eprintln!("[llm] request -> {}", self.url);
