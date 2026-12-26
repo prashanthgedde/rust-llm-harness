@@ -45,6 +45,9 @@ impl<R: Renderer> MarkdownRenderer<R> {
         let n = t.bytes().take_while(|&c| c == b'#').count();
         if (1..=6).contains(&n) {
             if let Some(title) = t.get(n..).and_then(|s| s.strip_prefix(' ')) {
+                // format_inline inserts RESET after bold/code; restore BOLD_CYAN so the
+                // rest of the heading stays cyan (and trailing text after **...** does too).
+                let title = format_inline(title).replace(RESET, BOLD_CYAN);
                 return format!("{}{BOLD_CYAN}{title}{RESET}", &line[..line.len() - t.len()]);
             }
         }
@@ -149,5 +152,22 @@ mod tests {
         r.render(AgentEvent::TextDelta(raw.into()));
         r.render(done());
         assert_eq!(r.inner.0, raw);
+    }
+
+    #[test]
+    fn heading_formats_inline_bold_and_keeps_cyan() {
+        let mut r = MarkdownRenderer::new(Capture::default(), true);
+        r.render(AgentEvent::TextDelta("### 1. **Population Size** trailing\n".into()));
+        r.render(done());
+        let out = &r.inner.0;
+        assert!(!out.contains("**"), "literal ** must be stripped");
+        assert!(out.contains("Population Size"));
+        assert!(out.contains(BOLD_CYAN), "heading must stay BOLD_CYAN");
+        // After bold closes, trailing text must still be under BOLD_CYAN (RESET→BOLD_CYAN).
+        let bold_pop = format!("{BOLD}Population Size{BOLD_CYAN} trailing{RESET}");
+        assert!(
+            out.contains(&format!("{BOLD_CYAN}1. {bold_pop}")),
+            "expected cyan heading with bold title and cyan trailing, got {out:?}"
+        );
     }
 }
