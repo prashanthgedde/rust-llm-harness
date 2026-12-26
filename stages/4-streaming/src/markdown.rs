@@ -29,6 +29,20 @@ impl<R: Renderer> MarkdownRenderer<R> {
 
     /// Emit any buffered Markdown. Call on stream errors before dropping.
     pub fn finish(&mut self) {
+        if !self.color {
+            return;
+        }
+        let wrote = self.emitted || !self.buf.is_empty();
+        self.flush();
+        self.in_code_block = false;
+        self.emitted = false;
+        // Error paths never see `TurnDone`, so close the assistant line ourselves.
+        if wrote {
+            self.inner.render(AgentEvent::TextDelta("\n".into()));
+        }
+    }
+
+    fn finish_for_chrome(&mut self) {
         if self.color {
             self.flush();
             self.in_code_block = false;
@@ -87,15 +101,18 @@ impl<R: Renderer> Renderer for MarkdownRenderer<R> {
                 self.drain_ready();
             }
             AgentEvent::TurnDone { .. } => {
-                self.finish();
+                self.finish_for_chrome();
                 self.inner.render(event);
             }
             AgentEvent::ThinkingDelta(_) if self.fence_open() => {
                 // Keep an unfinished fence buffered; thinking is rendered on stderr.
+                // TerminalRenderer closes the assistant stream, so the next block
+                // must start a fresh `●` line without a leading newline.
                 self.inner.render(event);
+                self.emitted = false;
             }
             other => {
-                self.finish();
+                self.finish_for_chrome();
                 self.inner.render(other);
             }
         }
@@ -201,5 +218,14 @@ mod tests {
         r.render(AgentEvent::TextDelta(raw.into()));
         r.render(done());
         assert_eq!(r.inner.0, raw);
+    }
+
+    #[test]
+    fn finish_closes_unterminated_error_reply() {
+        let mut r = MarkdownRenderer::new(Capture::default(), true);
+        r.render(AgentEvent::TextDelta("partial".into()));
+        r.finish();
+        assert!(r.inner.0.ends_with('\n'), "{:?}", r.inner.0);
+        assert!(r.inner.0.contains("partial"));
     }
 }
