@@ -117,3 +117,110 @@ impl Llm {
         Ok(serde_json::from_str(&text)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use fake_llm::{FakeLlmServer, ScriptedResponse};
+
+    fn test_config(base_url: String) -> Config {
+        Config {
+            base_url,
+            model: "test-model".into(),
+            api_key: None,
+            timezone: "UTC".into(),
+            prompts: vec![],
+        }
+    }
+
+    fn assistant_text(content: &str) -> ScriptedResponse {
+        ScriptedResponse::Json(serde_json::json!({
+            "choices": [{ "message": { "role": "assistant", "content": content } }]
+        }))
+    }
+
+    fn tool_call(id: &str, name: &str, arguments: &str) -> ScriptedResponse {
+        ScriptedResponse::Json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": id,
+                        "type": "function",
+                        "function": { "name": name, "arguments": arguments }
+                    }]
+                }
+            }]
+        }))
+    }
+
+    #[tokio::test]
+    async fn tool_loop_sends_tool_role_with_matching_call_id() {
+        let server = FakeLlmServer::spawn(vec![
+            tool_call("call_time_1", "get_current_time", r#"{"timezone":"UTC"}"#),
+            assistant_text("It is noon UTC."),
+        ])
+        .await;
+
+        let llm = Llm::new(&test_config(server.base_url())).unwrap();
+        let reply = llm.send("What time is it in UTC?").await.unwrap();
+        assert_eq!(reply, "It is noon UTC.");
+
+        let recorded = server.recorded().await;
+        assert_eq!(recorded.len(), 2);
+
+        let messages = recorded[1].body["messages"].as_array().unwrap();
+        let tool_msg = messages
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .expect("second request should include a tool result");
+        assert_eq!(tool_msg["tool_call_id"], "call_time_1");
+        assert!(tool_msg["content"].as_str().unwrap().contains("UTC"));
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_error_is_fed_back_to_model() {
+        let server = FakeLlmServer::spawn(vec![
+            tool_call("call_bad", "not_a_real_tool", "{}"),
+            assistant_text("I could not use that tool."),
+        ])
+        .await;
+
+        let llm = Llm::new(&test_config(server.base_url())).unwrap();
+        let reply = llm.send("call a missing tool").await.unwrap();
+        assert_eq!(reply, "I could not use that tool.");
+
+        let recorded = server.recorded().await;
+        assert_eq!(recorded.len(), 2);
+        let tool_msg = recorded[1].body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .expect("tool result message");
+        assert_eq!(tool_msg["tool_call_id"], "call_bad");
+        assert!(
+            tool_msg["content"]
+                .as_str()
+                .unwrap()
+                .contains("unknown tool: not_a_real_tool"),
+            "{}",
+            tool_msg["content"]
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_loop_stops_after_eight_rounds() {
+        let responses = (0..8)
+            .map(|i| tool_call(&format!("call_{i}"), "get_current_time", "{}"))
+            .collect();
+        let server = FakeLlmServer::spawn(responses).await;
+
+        let llm = Llm::new(&test_config(server.base_url())).unwrap();
+        let err = llm.send("loop forever").await.unwrap_err().to_string();
+        assert_eq!(err, "too many tool-call rounds");
+        assert_eq!(server.recorded().await.len(), 8);
+    }
+}

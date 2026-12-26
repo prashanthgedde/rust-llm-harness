@@ -241,3 +241,79 @@ impl Llm {
         Ok((content, tool_calls.into_values().collect()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use fake_llm::{FakeLlmServer, ScriptedResponse};
+
+    fn test_config(base_url: String, think: bool) -> Config {
+        Config {
+            base_url,
+            model: "test-model".into(),
+            api_key: None,
+            timezone: "UTC".into(),
+            think,
+            prompts: vec![],
+        }
+    }
+
+    fn sse_text_reply(content: &str) -> ScriptedResponse {
+        let line = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}}}}]}}\n\ndata: [DONE]\n\n",
+            serde_json::to_string(content).unwrap()
+        );
+        ScriptedResponse::SseChunks(vec![line.into_bytes()])
+    }
+
+    #[tokio::test]
+    async fn sse_handles_data_line_split_across_tcp_chunks() {
+        // Split mid-`data:` payload so the client must reassemble across reads.
+        let prefix = b"data: {\"choices\":[{\"delta\":{\"content\":\"Hel".to_vec();
+        let suffix = b"lo\"}}]}\n\ndata: [DONE]\n\n".to_vec();
+        let server =
+            FakeLlmServer::spawn(vec![ScriptedResponse::SseChunks(vec![prefix, suffix])]).await;
+
+        let mut llm = Llm::new(&test_config(server.base_url(), false)).unwrap();
+        let reply = llm.send("say hello").await.unwrap();
+        assert_eq!(reply, "Hello");
+    }
+
+    #[tokio::test]
+    async fn streamed_tool_call_fragments_are_stitched_by_index() {
+        let tool_round = ScriptedResponse::SseChunks(vec![
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_current_time\",\"arguments\":\"\"}}]}}]}\n\n".to_vec(),
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"timezone\\\":\"}}]}}]}\n\n".to_vec(),
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"UTC\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n".to_vec(),
+        ]);
+        let server = FakeLlmServer::spawn(vec![tool_round, sse_text_reply("Time fetched.")]).await;
+
+        let mut llm = Llm::new(&test_config(server.base_url(), false)).unwrap();
+        let reply = llm.send("What time is it in UTC?").await.unwrap();
+        assert_eq!(reply, "Time fetched.");
+
+        let recorded = server.recorded().await;
+        assert_eq!(recorded.len(), 2);
+        let tool_msg = recorded[1].body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .expect("tool result after stitched call");
+        assert_eq!(tool_msg["tool_call_id"], "call_1");
+        assert!(tool_msg["content"].as_str().unwrap().contains("UTC"));
+    }
+
+    #[tokio::test]
+    async fn request_payload_includes_think_false() {
+        let server = FakeLlmServer::spawn(vec![sse_text_reply("ok")]).await;
+        let mut llm = Llm::new(&test_config(server.base_url(), false)).unwrap();
+        let _ = llm.send("hi").await.unwrap();
+
+        let recorded = server.recorded().await;
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].body["think"], false);
+        assert_eq!(recorded[0].body["stream"], true);
+    }
+}

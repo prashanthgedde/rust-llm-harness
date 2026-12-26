@@ -72,6 +72,8 @@ fn parse_assistant_reply(json: &serde_json::Value) -> Result<String, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use fake_llm::{FakeLlmServer, ScriptedResponse};
     use reqwest::StatusCode;
 
     #[test]
@@ -133,5 +135,57 @@ mod tests {
     fn http_error_message_includes_status_and_body() {
         let msg = http_error_message(StatusCode::BAD_REQUEST, "{\"error\":\"bad request\"}");
         assert_eq!(msg, "HTTP 400 Bad Request: {\"error\":\"bad request\"}");
+    }
+
+    #[tokio::test]
+    async fn send_round_trip_returns_reply_and_sends_bearer_auth() {
+        let server = FakeLlmServer::spawn(vec![ScriptedResponse::Json(serde_json::json!({
+            "choices": [{ "message": { "role": "assistant", "content": "Paris" } }]
+        }))])
+        .await;
+
+        let llm = Llm::new(&Config {
+            base_url: server.base_url(),
+            model: "test-model".into(),
+            api_key: Some("secret-token".into()),
+            prompt: "unused".into(),
+        })
+        .unwrap();
+
+        let reply = llm.send("What is the capital of France?").await.unwrap();
+        assert_eq!(reply, "Paris");
+
+        let recorded = server.recorded().await;
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            recorded[0].authorization.as_deref(),
+            Some("Bearer secret-token")
+        );
+        assert_eq!(recorded[0].body["model"], "test-model");
+        assert_eq!(
+            recorded[0].body["messages"][1]["content"],
+            "What is the capital of France?"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_propagates_non_2xx_http_error() {
+        let server = FakeLlmServer::spawn(vec![ScriptedResponse::HttpStatus {
+            status: 500,
+            body: "upstream boom".into(),
+        }])
+        .await;
+
+        let llm = Llm::new(&Config {
+            base_url: server.base_url(),
+            model: "test-model".into(),
+            api_key: None,
+            prompt: "unused".into(),
+        })
+        .unwrap();
+
+        let err = llm.send("hi").await.unwrap_err().to_string();
+        assert!(err.contains("HTTP 500"), "{err}");
+        assert!(err.contains("upstream boom"), "{err}");
     }
 }
