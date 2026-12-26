@@ -32,12 +32,10 @@ impl<R: Renderer> MarkdownRenderer<R> {
         if !self.color {
             return;
         }
-        let wrote = self.emitted || !self.buf.is_empty();
         self.flush();
         self.in_code_block = false;
-        self.emitted = false;
         // Error paths never see `TurnDone`, so close the assistant line ourselves.
-        if wrote {
+        if std::mem::take(&mut self.emitted) {
             self.inner.render(AgentEvent::TextDelta("\n".into()));
         }
     }
@@ -223,6 +221,9 @@ mod tests {
     #[test]
     fn finish_closes_unterminated_error_reply() {
         let mut r = MarkdownRenderer::new(Capture::default(), true);
+        r.render(AgentEvent::TextDelta("\n".into()));
+        r.finish();
+        assert!(r.inner.0.is_empty(), "{:?}", r.inner.0);
         r.render(AgentEvent::TextDelta("partial".into()));
         r.finish();
         assert!(r.inner.0.ends_with('\n'), "{:?}", r.inner.0);
