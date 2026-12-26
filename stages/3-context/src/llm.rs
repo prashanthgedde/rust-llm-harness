@@ -160,3 +160,59 @@ impl Llm {
         Ok(serde_json::from_str(&text)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use fake_llm::{FakeLlmServer, ScriptedResponse};
+
+    fn test_config(base_url: String) -> Config {
+        Config {
+            base_url,
+            model: "test-model".into(),
+            api_key: None,
+            timezone: "UTC".into(),
+            prompts: vec![],
+        }
+    }
+
+    fn assistant_text(content: &str) -> ScriptedResponse {
+        ScriptedResponse::Json(serde_json::json!({
+            "choices": [{ "message": { "role": "assistant", "content": content } }]
+        }))
+    }
+
+    #[tokio::test]
+    async fn second_send_includes_prior_user_and_assistant_turns() {
+        let server = FakeLlmServer::spawn(vec![
+            assistant_text("My name is Ada."),
+            assistant_text("Your name is Ada."),
+        ])
+        .await;
+
+        let mut llm = Llm::new(&test_config(server.base_url())).unwrap();
+        assert_eq!(llm.send("My name is Ada.").await.unwrap(), "My name is Ada.");
+        assert_eq!(
+            llm.send("What is my name?").await.unwrap(),
+            "Your name is Ada."
+        );
+
+        let recorded = server.recorded().await;
+        assert_eq!(recorded.len(), 2);
+
+        let messages = recorded[1].body["messages"].as_array().unwrap();
+        assert!(messages.iter().any(|m| m["role"] == "system"));
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["role"] == "user" && m["content"] == "My name is Ada.")
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["role"] == "assistant" && m["content"] == "My name is Ada.")
+        );
+        assert_eq!(messages.last().unwrap()["content"], "What is my name?");
+    }
+}
