@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 
 use crate::config::Config;
 use crate::prompt;
+use crate::render::{AgentEvent, NullRenderer, Renderer};
 use crate::tools;
 
 /// A reusable connection to an OpenAI-compatible chat-completions endpoint.
@@ -82,27 +82,53 @@ impl Llm {
         out
     }
 
-    /// Send a prompt, continuing the conversation, streaming the reply.
-    ///
-    /// Each tool-call round is streamed: text deltas are printed as they
-    /// arrive and the full reply is returned. Tool calls are accumulated from
-    /// the stream, executed, and fed back until the model answers with text.
+    /// Send a prompt with a no-op renderer (quiet for tests / non-CLI callers).
+    #[allow(dead_code)] // exercised by unit tests; binary uses `send_with_renderer`
     pub async fn send(&mut self, prompt: &str) -> Result<String, Box<dyn std::error::Error>> {
+        self.send_with_renderer(prompt, &mut NullRenderer).await
+    }
+
+    /// Send a prompt, streaming events through `renderer`.
+    ///
+    /// Each tool-call round is streamed: text/reasoning deltas and tool
+    /// chrome go to the renderer. Tool calls are accumulated from the stream,
+    /// executed, and fed back until the model answers with text.
+    pub async fn send_with_renderer(
+        &mut self,
+        prompt: &str,
+        renderer: &mut impl Renderer,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         self.history
             .push(serde_json::json!({ "role": "user", "content": prompt }));
 
+        let turn_started = Instant::now();
+        let mut rounds = 0usize;
+        let mut tool_calls_total = 0usize;
+
         // Cap tool-call rounds so a misbehaving model can't loop forever.
-        for _round in 0..8 {
+        for _ in 0..8 {
+            rounds += 1;
             let body = prompt::chat_request_body(&self.model, &self.history, self.think);
-            let (content, tool_calls) = self.stream(&body).await?;
+            let (content, tool_calls) = self.stream(&body, renderer).await?;
 
             if tool_calls.is_empty() {
                 self.history.push(serde_json::json!({
                     "role": "assistant",
                     "content": content,
                 }));
+                renderer.render(AgentEvent::TurnDone {
+                    elapsed: turn_started.elapsed(),
+                    rounds,
+                    tool_calls: tool_calls_total,
+                });
                 return Ok(content);
             }
+
+            tool_calls_total += tool_calls.len();
+            renderer.render(AgentEvent::StepTools {
+                step: rounds,
+                count: tool_calls.len(),
+            });
 
             // Append the assistant's tool-call message, then one tool result per call.
             self.history.push(serde_json::json!({
@@ -111,21 +137,40 @@ impl Llm {
                 "tool_calls": tool_calls,
             }));
 
-            for call in &tool_calls {
+            let last_idx = tool_calls.len().saturating_sub(1);
+            for (i, call) in tool_calls.iter().enumerate() {
                 let name = call["function"]["name"].as_str().unwrap_or("");
                 let arguments = call["function"]["arguments"].as_str().unwrap_or("{}");
                 let call_id = call["id"].as_str().unwrap_or("");
+                let is_last = i == last_idx;
 
                 if std::env::var_os("LLM_LOG").is_some() {
                     eprintln!("[llm] tool call: {name}({arguments})");
                 }
 
-                let result = tools::dispatch(name, arguments, &self.timezone)
-                    .unwrap_or_else(|e| format!("error: {e}"));
+                renderer.render(AgentEvent::ToolStart {
+                    name: name.to_string(),
+                    args: arguments.to_string(),
+                    is_last,
+                });
+
+                let tool_started = Instant::now();
+                let (result, ok) = match tools::dispatch(name, arguments, &self.timezone) {
+                    Ok(text) => (text, true),
+                    Err(e) => (format!("error: {e}"), false),
+                };
+                let elapsed = tool_started.elapsed();
 
                 if std::env::var_os("LLM_LOG").is_some() {
                     eprintln!("[llm] tool result: {result}");
                 }
+
+                renderer.render(AgentEvent::ToolEnd {
+                    output: result.clone(),
+                    ok,
+                    elapsed,
+                    is_last,
+                });
 
                 self.history.push(serde_json::json!({
                     "role": "tool",
@@ -140,12 +185,13 @@ impl Llm {
 
     /// POST a streaming request and collect the reply text and any tool calls.
     ///
-    /// Reads server-sent events (`data: {...}` lines), prints content deltas
-    /// to stdout as they arrive, and returns the accumulated content plus the
-    /// tool calls (assembled from their streamed fragments).
+    /// Reads server-sent events (`data: {...}` lines), emits content/reasoning
+    /// deltas through the renderer, and returns the accumulated content plus
+    /// the tool calls (assembled from their streamed fragments).
     async fn stream(
         &self,
         body: &serde_json::Value,
+        renderer: &mut impl Renderer,
     ) -> Result<(String, Vec<serde_json::Value>), Box<dyn std::error::Error>> {
         if std::env::var_os("LLM_LOG").is_some() {
             eprintln!("[llm] request -> {}", self.url);
@@ -193,24 +239,36 @@ impl Llm {
                 };
 
                 if let Some(delta) = event["choices"].get(0).and_then(|c| c.get("delta")) {
+                    if self.think {
+                        // Ollama OpenAI-compat: reasoning tokens in delta.reasoning.
+                        // Also accept reasoning_content for DeepSeek-style servers.
+                        let reasoning = delta["reasoning"]
+                            .as_str()
+                            .or_else(|| delta["reasoning_content"].as_str());
+                        if let Some(text) = reasoning {
+                            if !text.is_empty() {
+                                renderer.render(AgentEvent::ThinkingDelta(text.to_string()));
+                            }
+                        }
+                    }
+
                     if let Some(text) = delta["content"].as_str() {
                         if !text.is_empty() {
                             content.push_str(text);
-                            print!("{text}");
-                            let _ = std::io::stdout().flush();
+                            renderer.render(AgentEvent::TextDelta(text.to_string()));
                         }
                     }
 
                     if let Some(calls) = delta["tool_calls"].as_array() {
                         for call in calls {
                             let index = call["index"].as_u64().unwrap_or(0);
-                            let entry = tool_calls
-                                .entry(index)
-                                .or_insert_with(|| serde_json::json!({
+                            let entry = tool_calls.entry(index).or_insert_with(|| {
+                                serde_json::json!({
                                     "id": "",
                                     "type": "function",
                                     "function": { "name": "", "arguments": "" },
-                                }));
+                                })
+                            });
 
                             if let Some(id) = call["id"].as_str() {
                                 if !id.is_empty() {
