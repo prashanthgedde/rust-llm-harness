@@ -103,6 +103,9 @@ impl<O: Write, E: Write> Renderer for TerminalRenderer<O, E> {
                 let _ = self.out.flush();
             }
             AgentEvent::TurnDone { elapsed, rounds, tool_calls } => {
+                // close_stream already wrote a trailing newline for Thinking/Assistant.
+                // A leading \n here would add a blank line on a shared TTY cursor.
+                let streamed = !matches!(self.state, RenderState::Idle);
                 self.close_stream();
                 let time = format!("{:.2}s", elapsed.as_secs_f64());
                 let line = if tool_calls == 0 {
@@ -112,7 +115,11 @@ impl<O: Write, E: Write> Renderer for TerminalRenderer<O, E> {
                     let t = if tool_calls == 1 { "tool" } else { "tools" };
                     format!("  done · {time} · {rounds} {r} · {tool_calls} {t}")
                 };
-                let _ = writeln!(self.err, "\n{}", self.paint("2", &line));
+                if streamed {
+                    let _ = writeln!(self.err, "{}", self.paint("2", &line));
+                } else {
+                    let _ = writeln!(self.err, "\n{}", self.paint("2", &line));
+                }
                 let _ = self.err.flush();
             }
             _ => {}
@@ -192,7 +199,7 @@ mod tests {
             "  │  └─ 2026-12-25 19:16:04 IST\n",
             "  └─ get_current_time({\"timezone\":\"Asia/Tokyo\"})  [1ms]\n",
             "     └─ 2026-12-26 22:46:04 JST\n",
-            "\n  done · 1.42s · 2 rounds · 2 tools\n",
+            "  done · 1.42s · 2 rounds · 2 tools\n",
         ));
     }
 
@@ -233,7 +240,7 @@ mod tests {
         assert_eq!(out(&t), "\n● Here you go.\n");
         let e = err(&t);
         assert!(e.starts_with("hmm…\n  step 1 · 1 tool call\n"));
-        assert!(e.contains("\n  done · 0.90s · 2 rounds · 1 tool\n"));
+        assert!(e.contains("  done · 0.90s · 2 rounds · 1 tool\n"));
     }
 
     #[test]
@@ -242,6 +249,6 @@ mod tests {
         t.render(AgentEvent::TextDelta("Hi!".into()));
         t.render(AgentEvent::TurnDone { elapsed: Duration::from_millis(640), rounds: 1, tool_calls: 0 });
         assert_eq!(out(&t), "\n● Hi!\n");
-        assert_eq!(err(&t), "\n  done · 0.64s\n");
+        assert_eq!(err(&t), "  done · 0.64s\n");
     }
 }
