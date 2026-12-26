@@ -2,39 +2,40 @@ mod config;
 mod datetime;
 mod llm;
 mod prompt;
+mod render;
 mod tools;
 
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 
 use clap::Parser;
 use config::Config;
 use llm::Llm;
+use render::{
+    color_enabled_for_stdout, prepare_oneshot_prompt, write_repl_prompt, TerminalRenderer,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::parse();
-
-    // Initialize the connection once and reuse it for every prompt.
     let mut llm = Llm::new(&config)?;
+    let color = color_enabled_for_stdout();
 
-    // Send any prompts passed on the command line first.
+    // One-shot prompts from argv.
     for prompt in &config.prompts {
-        println!("Q: {prompt}\nA: ");
-        let _ = std::io::stdout().flush();
-        llm.send(prompt).await?;
-        println!("\n");
+        prepare_oneshot_prompt(&mut std::io::stdout(), prompt, color)?;
+        let mut renderer = TerminalRenderer::stdout();
+        llm.send_with_renderer(prompt, &mut renderer).await?;
     }
 
-    // Interactive loop: read lines from stdin until "/quit" or EOF.
+    // Interactive REPL until `/quit` or EOF.
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
 
     loop {
-        print!("> ");
-        std::io::stdout().flush()?;
+        write_repl_prompt(&mut std::io::stdout(), color)?;
 
         let Some(line) = lines.next() else {
-            break; // EOF
+            break;
         };
         let line = line?;
         let prompt = line.trim();
@@ -49,11 +50,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
 
-        print!("A: ");
-        let _ = std::io::stdout().flush();
-        match llm.send(prompt).await {
-            Ok(_) => println!("\n"),
-            Err(err) => println!("Error: {err}\n"),
+        let mut renderer = TerminalRenderer::stdout();
+        if let Err(err) = llm.send_with_renderer(prompt, &mut renderer).await {
+            eprintln!("Error: {err}");
         }
     }
 
