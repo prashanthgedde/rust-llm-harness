@@ -43,6 +43,14 @@ fn make_renderer(mode: RenderMode) -> ChosenRenderer {
     }
 }
 
+impl ChosenRenderer {
+    fn finish(&mut self) {
+        if let Self::Markdown(r) = self {
+            r.finish();
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::parse();
@@ -53,7 +61,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for prompt in &config.prompts {
         prepare_oneshot_prompt(&mut std::io::stdout(), prompt, color)?;
         let mut renderer = make_renderer(config.render);
-        llm.send_with_renderer(prompt, &mut renderer).await?;
+        if let Err(err) = llm.send_with_renderer(prompt, &mut renderer).await {
+            renderer.finish();
+            return Err(err);
+        }
     }
 
     // Interactive REPL until `/quit` or EOF.
@@ -81,6 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let mut renderer = make_renderer(config.render);
         if let Err(err) = llm.send_with_renderer(prompt, &mut renderer).await {
+            renderer.finish();
             eprintln!("Error: {err}");
         }
     }

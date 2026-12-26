@@ -11,6 +11,7 @@ pub struct MarkdownRenderer<R: Renderer> {
     color: bool,
     buf: String,
     in_code_block: bool,
+    emitted: bool,
     skin: MadSkin,
 }
 
@@ -21,36 +22,56 @@ impl<R: Renderer> MarkdownRenderer<R> {
             color,
             buf: String::new(),
             in_code_block: false,
+            emitted: false,
             skin: MadSkin::default(),
         }
     }
 
-    fn emit_block(&mut self, src: &str, last: bool) {
+    /// Emit any buffered Markdown. Call on stream errors before dropping.
+    pub fn finish(&mut self) {
+        if self.color {
+            self.flush();
+            self.in_code_block = false;
+            self.emitted = false;
+        }
+    }
+
+    fn emit_block(&mut self, src: &str) {
         if src.is_empty() {
             return;
         }
         // `width: None` avoids heading centering / HR padding after TerminalRenderer's `● `.
         let mut out = self.skin.text(src, None).to_string();
-        if last && out.ends_with('\n') {
+        // termimad always appends `\n`; TerminalRenderer::close_stream adds the chrome newline.
+        if out.ends_with('\n') {
             out.pop();
         }
-        if !out.is_empty() {
-            self.inner.render(AgentEvent::TextDelta(out));
+        if out.is_empty() {
+            return;
         }
+        if self.emitted {
+            out.insert(0, '\n');
+        }
+        self.emitted = true;
+        self.inner.render(AgentEvent::TextDelta(out));
     }
 
     fn drain_ready(&mut self) {
         while let Some((end, in_code)) = next_boundary(&self.buf, self.in_code_block) {
             let block: String = self.buf.drain(..end).collect();
             self.in_code_block = in_code;
-            self.emit_block(&block, false);
+            self.emit_block(&block);
         }
     }
 
-    fn flush(&mut self, last: bool) {
+    fn flush(&mut self) {
         self.drain_ready();
         let block = std::mem::take(&mut self.buf);
-        self.emit_block(&block, last);
+        self.emit_block(&block);
+    }
+
+    fn fence_open(&self) -> bool {
+        fence_open_after(&self.buf, self.in_code_block)
     }
 }
 
@@ -66,25 +87,37 @@ impl<R: Renderer> Renderer for MarkdownRenderer<R> {
                 self.drain_ready();
             }
             AgentEvent::TurnDone { .. } => {
-                self.flush(true);
-                self.in_code_block = false;
+                self.finish();
+                self.inner.render(event);
+            }
+            AgentEvent::ThinkingDelta(_) if self.fence_open() => {
+                // Keep an unfinished fence buffered; thinking is rendered on stderr.
                 self.inner.render(event);
             }
             other => {
-                self.flush(false);
-                self.in_code_block = false;
+                self.finish();
                 self.inner.render(other);
             }
         }
     }
 }
 
-impl<R: Renderer> Drop for MarkdownRenderer<R> {
-    fn drop(&mut self) {
-        if self.color {
-            self.flush(true);
+fn is_fence_line(line: &str) -> bool {
+    let indent = line.bytes().take_while(|b| *b == b' ').count();
+    indent <= 3 && line[indent..].starts_with("```")
+}
+
+fn fence_open_after(buf: &str, mut in_code: bool) -> bool {
+    let mut from = 0;
+    while let Some(rel) = buf[from..].find('\n') {
+        let nl = from + rel;
+        let line = buf[from..nl].strip_suffix('\r').unwrap_or(&buf[from..nl]);
+        if is_fence_line(line) {
+            in_code = !in_code;
         }
+        from = nl + 1;
     }
+    in_code
 }
 
 /// Next flush end: closed fence line, or `\n\n` outside a fence. `in_code` is state at `buf` start.
@@ -93,7 +126,7 @@ fn next_boundary(buf: &str, mut in_code: bool) -> Option<(usize, bool)> {
     while let Some(rel) = buf[from..].find('\n') {
         let nl = from + rel;
         let line = buf[from..nl].strip_suffix('\r').unwrap_or(&buf[from..nl]);
-        if line.starts_with("```") {
+        if is_fence_line(line) {
             if in_code {
                 return Some((nl + 1, false));
             }
@@ -135,17 +168,30 @@ mod tests {
         assert!(!t.contains("###") && !t.contains("**"), "{t:?}");
         assert!(t.contains('\u{1b}'), "expected ANSI, got {t:?}");
         assert!(t.contains("Hi") && t.contains("there"));
+        assert!(!t.ends_with('\n'), "chrome owns the trailing newline, got {t:?}");
     }
 
     #[test]
     fn fence_blank_line_does_not_split_block() {
         let mut r = MarkdownRenderer::new(Capture::default(), true);
-        r.render(AgentEvent::TextDelta("```\nline1\n\nline2\n```\n### After\n".into()));
+        r.render(AgentEvent::TextDelta("  ```\nline1\n\nline2\n  ```\n### After\n".into()));
         r.render(done());
         let t = &r.inner.0;
         assert!(t.contains("line1") && t.contains("line2"), "{t:?}");
         assert!(!t.contains("###"), "{t:?}");
         assert!(t.contains("After"));
+    }
+
+    #[test]
+    fn thinking_does_not_break_open_fence() {
+        let mut r = MarkdownRenderer::new(Capture::default(), true);
+        r.render(AgentEvent::TextDelta("```\n**code**\n".into()));
+        r.render(AgentEvent::ThinkingDelta("…".into()));
+        r.render(AgentEvent::TextDelta("```\n".into()));
+        r.render(done());
+        let t = &r.inner.0;
+        assert!(t.contains("**code**"), "code must stay literal, got {t:?}");
+        assert!(!t.contains(&format!("\u{1b}[1mcode")), "{t:?}");
     }
 
     #[test]
