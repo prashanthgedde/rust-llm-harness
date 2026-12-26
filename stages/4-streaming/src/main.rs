@@ -1,6 +1,7 @@
 mod config;
 mod datetime;
 mod llm;
+mod markdown;
 mod prompt;
 mod render;
 mod tools;
@@ -8,11 +9,39 @@ mod tools;
 use std::io::BufRead;
 
 use clap::Parser;
-use config::Config;
+use config::{Config, RenderMode};
 use llm::Llm;
+use markdown::MarkdownRenderer;
 use render::{
-    color_enabled_for_stdout, prepare_oneshot_prompt, write_repl_prompt, TerminalRenderer,
+    color_enabled_for_stdout, prepare_oneshot_prompt, write_repl_prompt, AgentEvent, Renderer,
+    TerminalRenderer,
 };
+
+type StdRenderer = TerminalRenderer<std::io::Stdout, std::io::Stderr>;
+
+enum ChosenRenderer {
+    Plain(StdRenderer),
+    Markdown(MarkdownRenderer<StdRenderer>),
+}
+
+impl Renderer for ChosenRenderer {
+    fn render(&mut self, event: AgentEvent) {
+        match self {
+            Self::Plain(r) => r.render(event),
+            Self::Markdown(r) => r.render(event),
+        }
+    }
+}
+
+fn make_renderer(mode: RenderMode) -> ChosenRenderer {
+    let terminal = TerminalRenderer::stdout();
+    match mode {
+        RenderMode::Plain => ChosenRenderer::Plain(terminal),
+        RenderMode::Markdown => {
+            ChosenRenderer::Markdown(MarkdownRenderer::new(terminal, color_enabled_for_stdout()))
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // One-shot prompts from argv.
     for prompt in &config.prompts {
         prepare_oneshot_prompt(&mut std::io::stdout(), prompt, color)?;
-        let mut renderer = TerminalRenderer::stdout();
+        let mut renderer = make_renderer(config.render);
         llm.send_with_renderer(prompt, &mut renderer).await?;
     }
 
@@ -50,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
 
-        let mut renderer = TerminalRenderer::stdout();
+        let mut renderer = make_renderer(config.render);
         if let Err(err) = llm.send_with_renderer(prompt, &mut renderer).await {
             eprintln!("Error: {err}");
         }

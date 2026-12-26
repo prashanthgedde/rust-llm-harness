@@ -313,6 +313,7 @@ mod tests {
             api_key: None,
             timezone: "UTC".into(),
             think,
+            render: crate::config::RenderMode::Markdown,
             prompts: vec![],
         }
     }

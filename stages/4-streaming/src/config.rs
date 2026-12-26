@@ -1,4 +1,12 @@
-use clap::Parser;
+use clap::{Parser, ValueEnum};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RenderMode {
+    /// ANSI Markdown decoration over the terminal renderer (default)
+    Markdown,
+    /// Raw terminal renderer (no Markdown formatting)
+    Plain,
+}
 
 #[derive(Parser, Debug)]
 pub struct Config {
@@ -18,6 +26,10 @@ pub struct Config {
     /// Whether the model may emit reasoning/thinking tokens (Qwen3, etc.)
     #[arg(long, env = "LLM_THINK", default_value_t = true, action = clap::ArgAction::Set, num_args = 1)]
     pub think: bool,
+
+    /// Reply text rendering: `markdown` (ANSI) or `plain` (raw Markdown)
+    #[arg(long, env = "LLM_RENDER", default_value = "markdown", value_enum)]
+    pub render: RenderMode,
 
     /// Optional prompts to send before entering interactive mode
     #[arg()]
