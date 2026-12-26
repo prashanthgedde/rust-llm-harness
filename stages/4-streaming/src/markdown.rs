@@ -1,15 +1,9 @@
-//! Line-buffered ANSI Markdown decorator over any [`Renderer`].
+//! Block-buffered [`termimad`] Markdown decorator over any [`Renderer`].
 
 use crate::render::{AgentEvent, Renderer};
+use termimad::MadSkin;
 
-const BOLD: &str = "\x1b[1m";
-const BOLD_CYAN: &str = "\x1b[1;36m";
-const CYAN: &str = "\x1b[36m";
-const DIM: &str = "\x1b[2m";
-const RESET: &str = "\x1b[0m";
-const HR: &str = "────────────────────";
-
-/// Formats streamed Markdown `TextDelta`s into ANSI before delegating.
+/// Buffers streamed Markdown and renders completed blocks with [`MadSkin`].
 ///
 /// When `color` is false, deltas pass through unchanged (raw Markdown for pipes).
 pub struct MarkdownRenderer<R: Renderer> {
@@ -17,6 +11,7 @@ pub struct MarkdownRenderer<R: Renderer> {
     color: bool,
     buf: String,
     in_code_block: bool,
+    skin: MadSkin,
 }
 
 impl<R: Renderer> MarkdownRenderer<R> {
@@ -26,56 +21,36 @@ impl<R: Renderer> MarkdownRenderer<R> {
             color,
             buf: String::new(),
             in_code_block: false,
+            skin: MadSkin::default(),
         }
     }
 
-    fn flush_buf(&mut self) {
-        if self.buf.is_empty() {
+    fn emit_block(&mut self, src: &str, last: bool) {
+        if src.is_empty() {
             return;
         }
-        let line = std::mem::take(&mut self.buf);
-        let formatted = self.format_line(&line);
-        self.inner.render(AgentEvent::TextDelta(formatted));
+        // `width: None` avoids heading centering / HR padding after TerminalRenderer's `● `.
+        let mut out = self.skin.text(src, None).to_string();
+        if last && out.ends_with('\n') {
+            out.pop();
+        }
+        if !out.is_empty() {
+            self.inner.render(AgentEvent::TextDelta(out));
+        }
     }
 
-    fn emit_line(&mut self, line: &str, with_newline: bool) {
-        let mut formatted = self.format_line(line);
-        if with_newline {
-            formatted.push('\n');
+    fn drain_ready(&mut self) {
+        while let Some((end, in_code)) = next_boundary(&self.buf, self.in_code_block) {
+            let block: String = self.buf.drain(..end).collect();
+            self.in_code_block = in_code;
+            self.emit_block(&block, false);
         }
-        self.inner.render(AgentEvent::TextDelta(formatted));
     }
 
-    fn format_line(&mut self, line: &str) -> String {
-        let trimmed = line.trim_start();
-
-        if self.in_code_block {
-            if is_fence(trimmed) {
-                self.in_code_block = false;
-                return format!("{DIM}{trimmed}{RESET}");
-            }
-            return format!("{DIM}  {line}{RESET}");
-        }
-
-        if is_fence(trimmed) {
-            self.in_code_block = true;
-            return format!("{DIM}{trimmed}{RESET}");
-        }
-
-        if is_horizontal_rule(trimmed) {
-            return format!("{DIM}{HR}{RESET}");
-        }
-
-        if let Some(title) = heading_title(trimmed) {
-            let indent = &line[..line.len() - trimmed.len()];
-            return format!("{indent}{BOLD_CYAN}{title}{RESET}");
-        }
-
-        if let Some((indent, body)) = list_item(line) {
-            return format!("{indent}• {}", format_inline(body));
-        }
-
-        format_inline(line)
+    fn flush(&mut self, last: bool) {
+        self.drain_ready();
+        let block = std::mem::take(&mut self.buf);
+        self.emit_block(&block, last);
     }
 }
 
@@ -88,107 +63,45 @@ impl<R: Renderer> Renderer for MarkdownRenderer<R> {
             }
             AgentEvent::TextDelta(text) => {
                 self.buf.push_str(&text);
-                while let Some(pos) = self.buf.find('\n') {
-                    let line = self.buf[..pos].to_string();
-                    self.buf.drain(..=pos);
-                    self.emit_line(&line, true);
-                }
+                self.drain_ready();
             }
             AgentEvent::TurnDone { .. } => {
-                self.flush_buf();
+                self.flush(true);
                 self.in_code_block = false;
                 self.inner.render(event);
             }
             other => {
-                self.flush_buf();
+                self.flush(false);
+                self.in_code_block = false;
                 self.inner.render(other);
             }
         }
     }
 }
 
-fn is_fence(trimmed: &str) -> bool {
-    trimmed.starts_with("```")
+impl<R: Renderer> Drop for MarkdownRenderer<R> {
+    fn drop(&mut self) {
+        if self.color {
+            self.flush(true);
+        }
+    }
 }
 
-fn is_horizontal_rule(trimmed: &str) -> bool {
-    let bytes = trimmed.as_bytes();
-    if bytes.len() < 3 {
-        return false;
-    }
-    let c = bytes[0];
-    if c != b'-' && c != b'*' && c != b'_' {
-        return false;
-    }
-    trimmed.bytes().all(|b| b == c)
-}
-
-fn heading_title(trimmed: &str) -> Option<&str> {
-    if !trimmed.starts_with('#') {
-        return None;
-    }
-    let level = trimmed.chars().take_while(|c| *c == '#').count();
-    if level == 0 || level > 6 {
-        return None;
-    }
-    // `#` is ASCII, so byte length equals char count.
-    let after_hashes = trimmed.get(level..)?;
-    after_hashes.strip_prefix(' ')
-}
-
-fn list_item(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.trim_start();
-    let indent_len = line.len() - trimmed.len();
-    let indent = &line[..indent_len];
-    let body = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))?;
-    Some((indent, body))
-}
-
-/// Apply inline `**bold**` and `` `code` ``; unclosed markers stay literal.
-fn format_inline(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            if let Some(end) = find_close(&chars, i + 2, |c, j| {
-                c[j] == '*' && j + 1 < c.len() && c[j + 1] == '*'
-            }) {
-                out.push_str(BOLD);
-                for ch in &chars[i + 2..end] {
-                    out.push(*ch);
-                }
-                out.push_str(RESET);
-                i = end + 2;
-                continue;
+/// Next flush end: closed fence line, or `\n\n` outside a fence. `in_code` is state at `buf` start.
+fn next_boundary(buf: &str, mut in_code: bool) -> Option<(usize, bool)> {
+    let mut from = 0;
+    while let Some(rel) = buf[from..].find('\n') {
+        let nl = from + rel;
+        let line = buf[from..nl].strip_suffix('\r').unwrap_or(&buf[from..nl]);
+        if line.starts_with("```") {
+            if in_code {
+                return Some((nl + 1, false));
             }
+            in_code = true;
+        } else if !in_code && buf[nl + 1..].starts_with('\n') {
+            return Some((nl + 2, false));
         }
-        if chars[i] == '`' {
-            if let Some(end) = find_close(&chars, i + 1, |c, j| c[j] == '`') {
-                out.push_str(CYAN);
-                for ch in &chars[i + 1..end] {
-                    out.push(*ch);
-                }
-                out.push_str(RESET);
-                i = end + 1;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
-}
-
-fn find_close(chars: &[char], start: usize, is_close: impl Fn(&[char], usize) -> bool) -> Option<usize> {
-    let mut j = start;
-    while j < chars.len() {
-        if is_close(chars, j) {
-            return Some(j);
-        }
-        j += 1;
+        from = nl + 1;
     }
     None
 }
@@ -199,154 +112,48 @@ mod tests {
     use std::time::Duration;
 
     #[derive(Default)]
-    struct Capture {
-        text: String,
-        other: Vec<&'static str>,
-    }
-
+    struct Capture(String);
     impl Renderer for Capture {
         fn render(&mut self, event: AgentEvent) {
-            match event {
-                AgentEvent::TextDelta(s) => self.text.push_str(&s),
-                AgentEvent::ThinkingDelta(_) => self.other.push("thinking"),
-                AgentEvent::StepTools { .. } => self.other.push("step"),
-                AgentEvent::ToolStart { .. } => self.other.push("tool_start"),
-                AgentEvent::ToolEnd { .. } => self.other.push("tool_end"),
-                AgentEvent::TurnDone { .. } => self.other.push("done"),
+            if let AgentEvent::TextDelta(s) = event {
+                self.0.push_str(&s);
             }
         }
     }
 
-    fn md(color: bool) -> MarkdownRenderer<Capture> {
-        MarkdownRenderer::new(Capture::default(), color)
-    }
-
-    fn text(r: &MarkdownRenderer<Capture>) -> &str {
-        &r.inner.text
+    fn done() -> AgentEvent {
+        AgentEvent::TurnDone { elapsed: Duration::ZERO, rounds: 1, tool_calls: 0 }
     }
 
     #[test]
-    fn headings_bullets_and_inline() {
-        let mut r = md(true);
-        r.render(AgentEvent::TextDelta(
-            "## Hello\n- **bold** and `code`\n".into(),
-        ));
-        r.render(AgentEvent::TurnDone {
-            elapsed: Duration::ZERO,
-            rounds: 1,
-            tool_calls: 0,
-        });
-        assert_eq!(
-            text(&r),
-            format!("{BOLD_CYAN}Hello{RESET}\n• {BOLD}bold{RESET} and {CYAN}code{RESET}\n")
-        );
+    fn buffers_until_turn_done_and_strips_markers() {
+        let mut r = MarkdownRenderer::new(Capture::default(), true);
+        r.render(AgentEvent::TextDelta("### Hi **there**".into()));
+        assert!(r.inner.0.is_empty(), "partial block stays buffered");
+        r.render(done());
+        let t = &r.inner.0;
+        assert!(!t.contains("###") && !t.contains("**"), "{t:?}");
+        assert!(t.contains('\u{1b}'), "expected ANSI, got {t:?}");
+        assert!(t.contains("Hi") && t.contains("there"));
     }
 
     #[test]
-    fn horizontal_rule() {
-        let mut r = md(true);
-        r.render(AgentEvent::TextDelta("---\n".into()));
-        r.render(AgentEvent::TurnDone {
-            elapsed: Duration::ZERO,
-            rounds: 1,
-            tool_calls: 0,
-        });
-        assert_eq!(text(&r), format!("{DIM}{HR}{RESET}\n"));
-    }
-
-    #[test]
-    fn fenced_code_skips_inline_and_headings() {
-        let mut r = md(true);
-        r.render(AgentEvent::TextDelta(
-            "```rust\n**bold**\n# not a heading\n```\n".into(),
-        ));
-        r.render(AgentEvent::TurnDone {
-            elapsed: Duration::ZERO,
-            rounds: 1,
-            tool_calls: 0,
-        });
-        let t = text(&r);
-        assert!(t.contains(&format!("{DIM}```rust{RESET}\n")));
-        assert!(t.contains(&format!("{DIM}  **bold**{RESET}\n")));
-        assert!(t.contains(&format!("{DIM}  # not a heading{RESET}\n")));
-        assert!(t.contains(&format!("{DIM}```{RESET}\n")));
-        assert!(!t.contains(BOLD_CYAN));
-        assert!(!t.contains(&format!("{BOLD}bold{RESET}")));
-    }
-
-    #[test]
-    fn streaming_chunks_flush_on_turn_done() {
-        let mut r = md(true);
-        r.render(AgentEvent::TextDelta("**bo".into()));
-        r.render(AgentEvent::TextDelta("ld** mid".into()));
-        assert!(text(&r).is_empty(), "partial line stays buffered");
-        r.render(AgentEvent::TurnDone {
-            elapsed: Duration::ZERO,
-            rounds: 1,
-            tool_calls: 0,
-        });
-        assert_eq!(text(&r), format!("{BOLD}bold{RESET} mid"));
-        assert_eq!(r.inner.other, ["done"]);
-    }
-
-    #[test]
-    fn flush_before_non_text_events() {
-        let mut r = md(true);
-        r.render(AgentEvent::TextDelta("# Title".into()));
-        r.render(AgentEvent::StepTools { step: 1, count: 1 });
-        assert_eq!(text(&r), format!("{BOLD_CYAN}Title{RESET}"));
-        assert_eq!(r.inner.other, ["step"]);
-    }
-
-    #[test]
-    fn utf8_safety() {
-        let mut r = md(true);
-        r.render(AgentEvent::TextDelta("**你好** and `世界`\n".into()));
-        r.render(AgentEvent::TurnDone {
-            elapsed: Duration::ZERO,
-            rounds: 1,
-            tool_calls: 0,
-        });
-        assert_eq!(
-            text(&r),
-            format!("{BOLD}你好{RESET} and {CYAN}世界{RESET}\n")
-        );
-    }
-
-    #[test]
-    fn unclosed_markers_pass_through() {
-        let mut r = md(true);
-        r.render(AgentEvent::TextDelta("**open and `tick\n".into()));
-        r.render(AgentEvent::TurnDone {
-            elapsed: Duration::ZERO,
-            rounds: 1,
-            tool_calls: 0,
-        });
-        assert_eq!(text(&r), "**open and `tick\n");
+    fn fence_blank_line_does_not_split_block() {
+        let mut r = MarkdownRenderer::new(Capture::default(), true);
+        r.render(AgentEvent::TextDelta("```\nline1\n\nline2\n```\n### After\n".into()));
+        r.render(done());
+        let t = &r.inner.0;
+        assert!(t.contains("line1") && t.contains("line2"), "{t:?}");
+        assert!(!t.contains("###"), "{t:?}");
+        assert!(t.contains("After"));
     }
 
     #[test]
     fn color_false_passthrough() {
-        let mut r = md(false);
-        let raw = "## Hello\n- **bold**\n```\n**x**\n```\n";
+        let mut r = MarkdownRenderer::new(Capture::default(), false);
+        let raw = "### Hello\n- **bold**\n```\n**x**\n```\n";
         r.render(AgentEvent::TextDelta(raw.into()));
-        r.render(AgentEvent::TurnDone {
-            elapsed: Duration::ZERO,
-            rounds: 1,
-            tool_calls: 0,
-        });
-        assert_eq!(text(&r), raw);
-    }
-
-    #[test]
-    fn indented_list_preserves_indent() {
-        let mut r = md(true);
-        r.render(AgentEvent::TextDelta("  * nested\n".into()));
-        r.render(AgentEvent::TurnDone {
-            elapsed: Duration::ZERO,
-            rounds: 1,
-            tool_calls: 0,
-        });
-        assert_eq!(text(&r), "  • nested\n");
+        r.render(done());
+        assert_eq!(r.inner.0, raw);
     }
 }
