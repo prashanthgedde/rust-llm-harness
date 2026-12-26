@@ -29,6 +29,7 @@ Notes: [`docs/`](docs/) — tool calling, streaming, caching, Rust concepts.
 - `--api-key` / `LLM_API_KEY` — needed for OpenRouter, not Ollama
 - `--timezone` / `LLM_TIMEZONE` — stage 2+, default `Asia/Kolkata`
 - `--think` / `LLM_THINK` — stage 4, default `true`
+- `--render` / `LLM_RENDER` — stage 4, `markdown` (default) or `plain`
 - `LLM_LOG=1` — logs full requests/responses and tool calls to stderr
 
 ## Run

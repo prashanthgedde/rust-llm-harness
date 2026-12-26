@@ -1,6 +1,7 @@
 mod config;
 mod datetime;
 mod llm;
+mod markdown;
 mod prompt;
 mod render;
 mod tools;
@@ -8,11 +9,22 @@ mod tools;
 use std::io::BufRead;
 
 use clap::Parser;
-use config::Config;
+use config::{Config, RenderMode};
 use llm::Llm;
+use markdown::MarkdownRenderer;
 use render::{
-    color_enabled_for_stdout, prepare_oneshot_prompt, write_repl_prompt, TerminalRenderer,
+    color_enabled_for_stdout, prepare_oneshot_prompt, write_repl_prompt, Renderer, TerminalRenderer,
 };
+
+fn make_renderer(mode: RenderMode) -> Box<dyn Renderer> {
+    let terminal = TerminalRenderer::stdout();
+    match mode {
+        RenderMode::Plain => Box::new(terminal),
+        RenderMode::Markdown => {
+            Box::new(MarkdownRenderer::new(terminal, color_enabled_for_stdout()))
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,8 +35,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // One-shot prompts from argv.
     for prompt in &config.prompts {
         prepare_oneshot_prompt(&mut std::io::stdout(), prompt, color)?;
-        let mut renderer = TerminalRenderer::stdout();
-        llm.send_with_renderer(prompt, &mut renderer).await?;
+        let mut renderer = make_renderer(config.render);
+        llm.send_with_renderer(prompt, &mut *renderer).await?;
     }
 
     // Interactive REPL until `/quit` or EOF.
@@ -50,8 +62,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
 
-        let mut renderer = TerminalRenderer::stdout();
-        if let Err(err) = llm.send_with_renderer(prompt, &mut renderer).await {
+        let mut renderer = make_renderer(config.render);
+        if let Err(err) = llm.send_with_renderer(prompt, &mut *renderer).await {
             eprintln!("Error: {err}");
         }
     }
