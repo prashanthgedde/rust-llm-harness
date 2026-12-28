@@ -314,6 +314,7 @@ mod tests {
             timezone: "UTC".into(),
             think,
             render: crate::config::RenderMode::Markdown,
+            search: crate::config::Endpoint::default(),
             prompts: vec![],
         }
     }
