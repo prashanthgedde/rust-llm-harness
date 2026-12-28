@@ -4,7 +4,7 @@ Streams the reply token-by-token and lets you turn model reasoning on/off.
 
 | File | Role |
 |---|---|
-| `src/config.rs` | Config (`think`, `render`) |
+| `src/config.rs` | CLI/env/TOML config (`think`, `render`, optional `--config`) |
 | `src/prompt.rs` | Request body with `stream: true` and `think` |
 | `src/tools.rs` | Tool definitions + `dispatch()` |
 | `src/datetime.rs` | Timezone-aware time |
@@ -25,6 +25,10 @@ reasoning tokens — faster replies on simple questions.
 `--render markdown` (default, or `LLM_RENDER=markdown`) wraps the terminal renderer
 with a zero-dep line-buffered ANSI Markdown decorator on a TTY. Use `--render plain`
 for raw Markdown; pipes / `NO_COLOR` pass text through untouched.
+
+Optional TOML via `--config` / `LLM_CONFIG`, else `$HOME/.config/rust-harness/config.toml`
+(missing default file is fine). Precedence: flag > env > file > built-in. See
+`config.example.toml`. `[search]` is parsed but unused for now.
 
 Meta commands: `/quit` exits, `/context` prints the current history (roles,
 char counts, tool names, rough token estimate).

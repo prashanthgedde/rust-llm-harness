@@ -9,7 +9,7 @@ mod tools;
 use std::io::BufRead;
 
 use clap::Parser;
-use config::{Config, RenderMode};
+use config::{Args, RenderMode};
 use llm::Llm;
 use markdown::MarkdownRenderer;
 use render::{
@@ -28,7 +28,7 @@ fn make_renderer(mode: RenderMode) -> Box<dyn Renderer> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = Config::parse();
+    let config = Args::parse().resolve()?;
     let mut llm = Llm::new(&config)?;
     let color = color_enabled_for_stdout();
 
