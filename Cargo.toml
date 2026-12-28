@@ -6,6 +6,7 @@ members = [
     "stages/2-tool-calling",
     "stages/3-context",
     "stages/4-streaming",
+    "stages/5-web-search",
 ]
 
 [workspace.package]
