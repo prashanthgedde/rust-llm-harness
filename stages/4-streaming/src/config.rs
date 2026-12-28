@@ -34,28 +34,21 @@ pub struct Args {
     /// TOML config path (default: `$HOME/.config/rust-harness/config.toml`)
     #[arg(long, env = "LLM_CONFIG")]
     pub config: Option<PathBuf>,
-
     #[arg(long, env = "LLM_BASE_URL")]
     pub base_url: Option<String>,
-
     #[arg(long, env = "LLM_MODEL")]
     pub model: Option<String>,
-
     #[arg(long, env = "LLM_API_KEY")]
     pub api_key: Option<String>,
-
     /// IANA timezone used as the default for get_current_time (e.g. Asia/Kolkata)
     #[arg(long, env = "LLM_TIMEZONE")]
     pub timezone: Option<String>,
-
     /// Whether the model may emit reasoning/thinking tokens (Qwen3, etc.)
     #[arg(long, env = "LLM_THINK", action = clap::ArgAction::Set, num_args = 1)]
     pub think: Option<bool>,
-
     /// Reply text rendering: `markdown` (ANSI) or `plain` (raw Markdown)
     #[arg(long, env = "LLM_RENDER", value_enum)]
     pub render: Option<RenderMode>,
-
     /// Optional prompts to send before entering interactive mode
     #[arg()]
     pub prompts: Vec<String>,
@@ -100,27 +93,21 @@ fn load_file(explicit: Option<&Path>) -> Result<FileConfig, String> {
             path
         }
     };
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("config {}: {e}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("config {}: {e}", path.display()))?;
     parse_toml(&text).map_err(|e| format!("config {}: {e}", path.display()))
 }
 
 fn merge(args: Args, file: FileConfig) -> Result<Config, String> {
     let llm = file.llm.unwrap_or_default();
     Ok(Config {
-        base_url: args
-            .base_url
-            .or(llm.base_url)
-            .unwrap_or_else(|| "http://localhost:11434/v1".into()),
+        base_url: args.base_url.or(llm.base_url).unwrap_or_else(|| "http://localhost:11434/v1".into()),
         model: args
             .model
             .or(llm.model)
             .ok_or_else(|| "model is required (--model / LLM_MODEL / [llm].model)".to_string())?,
         api_key: args.api_key.or(llm.api_key),
-        timezone: args
-            .timezone
-            .or(file.timezone)
-            .unwrap_or_else(|| "Asia/Kolkata".into()),
+        timezone: args.timezone.or(file.timezone).unwrap_or_else(|| "Asia/Kolkata".into()),
         think: args.think.or(file.think).unwrap_or(true),
         render: args.render.or(file.render).unwrap_or(RenderMode::Markdown),
         search: file.search.unwrap_or_default(),
