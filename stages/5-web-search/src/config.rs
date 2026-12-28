@@ -63,7 +63,6 @@ pub struct Config {
     pub timezone: String,
     pub think: bool,
     pub render: RenderMode,
-    #[allow(dead_code)] // reserved for a later web_search tool
     pub search: Endpoint,
     pub prompts: Vec<String>,
 }

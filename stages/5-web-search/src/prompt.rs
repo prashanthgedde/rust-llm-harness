@@ -1,4 +1,4 @@
-use crate::tools;
+use crate::tools::Tools;
 
 /// The system prompt sent at the start of the conversation.
 pub fn system_prompt() -> String {
@@ -18,11 +18,12 @@ pub fn chat_request_body(
     model: &str,
     messages: &[serde_json::Value],
     think: bool,
+    tools: &Tools,
 ) -> serde_json::Value {
     serde_json::json!({
         "model": model,
         "messages": messages,
-        "tools": tools::definitions(),
+        "tools": tools.definitions(),
         "stream": true,
         "think": think,
     })

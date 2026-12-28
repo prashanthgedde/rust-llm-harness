@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use crate::config::Config;
 use crate::prompt;
 use crate::render::{AgentEvent, NullRenderer, Renderer};
-use crate::tools;
+use crate::tools::Tools;
 
 /// A reusable connection to an OpenAI-compatible chat-completions endpoint.
 ///
@@ -17,8 +17,8 @@ pub struct Llm {
     url: String,
     model: String,
     api_key: Option<String>,
-    timezone: String,
     think: bool,
+    tools: Tools,
     history: Vec<serde_json::Value>,
 }
 
@@ -30,14 +30,15 @@ impl Llm {
             .build()?;
 
         let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+        let tools = Tools::new(client.clone(), config.timezone.clone(), &config.search);
 
         Ok(Self {
             client,
             url,
             model: config.model.clone(),
             api_key: config.api_key.clone(),
-            timezone: config.timezone.clone(),
             think: config.think,
+            tools,
             history: vec![prompt::system_message()],
         })
     }
@@ -108,7 +109,8 @@ impl Llm {
         // Cap tool-call rounds so a misbehaving model can't loop forever.
         for _ in 0..8 {
             rounds += 1;
-            let body = prompt::chat_request_body(&self.model, &self.history, self.think);
+            let body =
+                prompt::chat_request_body(&self.model, &self.history, self.think, &self.tools);
             let (content, tool_calls) = self.stream(&body, renderer).await?;
 
             if tool_calls.is_empty() {
@@ -155,7 +157,7 @@ impl Llm {
                 });
 
                 let tool_started = Instant::now();
-                let (result, ok) = match tools::dispatch(name, arguments, &self.timezone) {
+                let (result, ok) = match self.tools.dispatch(name, arguments).await {
                     Ok(text) => (text, true),
                     Err(e) => (format!("error: {e}"), false),
                 };

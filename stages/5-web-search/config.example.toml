@@ -7,6 +7,7 @@ base_url = "http://192.168.1.23:11434/v1"
 model = "qwen3.8:27b-q4_K_M"
 api_key = ""   # optional
 
+# Used by the web_search tool (omit api_key to hide the tool from the model).
 [search]
 base_url = "https://api.tavily.com"
 api_key = "tvly-..."
