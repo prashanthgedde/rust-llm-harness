@@ -25,11 +25,12 @@ Notes: [`docs/`](docs/) — tool calling, streaming, caching, Rust concepts.
 ### Config
 
 - `--base-url` / `LLM_BASE_URL` — default `http://localhost:11434/v1`
-- `--model` / `LLM_MODEL` — required
+- `--model` / `LLM_MODEL` — required (stage 4 can also read it from TOML)
 - `--api-key` / `LLM_API_KEY` — needed for OpenRouter, not Ollama
 - `--timezone` / `LLM_TIMEZONE` — stage 2+, default `Asia/Kolkata`
 - `--think` / `LLM_THINK` — stage 4, default `true`
 - `--render` / `LLM_RENDER` — stage 4, `markdown` (default) or `plain`
+- `--config` / `LLM_CONFIG` — stage 4 only, optional [TOML config](stages/4-streaming/README.md); precedence: flag > env > file > default
 - `LLM_LOG=1` — logs full requests/responses and tool calls to stderr
 
 ## Run

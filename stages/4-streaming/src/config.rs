@@ -83,10 +83,10 @@ fn load_file(explicit: Option<&Path>) -> Result<FileConfig, String> {
     let path = match explicit {
         Some(p) => p.to_path_buf(),
         None => {
-            let Some(home) = std::env::var_os("HOME") else {
+            let Some(home) = std::env::home_dir() else {
                 return Ok(FileConfig::default());
             };
-            let path = PathBuf::from(home).join(".config/rust-harness/config.toml");
+            let path = home.join(".config/rust-harness/config.toml");
             if !path.exists() {
                 return Ok(FileConfig::default());
             }
@@ -106,7 +106,7 @@ fn merge(args: Args, file: FileConfig) -> Result<Config, String> {
             .model
             .or(llm.model)
             .ok_or_else(|| "model is required (--model / LLM_MODEL / [llm].model)".to_string())?,
-        api_key: args.api_key.or(llm.api_key),
+        api_key: args.api_key.or(llm.api_key.filter(|key| !key.is_empty())),
         timezone: args.timezone.or(file.timezone).unwrap_or_else(|| "Asia/Kolkata".into()),
         think: args.think.or(file.think).unwrap_or(true),
         render: args.render.or(file.render).unwrap_or(RenderMode::Markdown),
@@ -173,6 +173,11 @@ mod tests {
         assert_eq!(cfg.base_url, "http://cli.example/v1");
         assert_eq!(cfg.model, "from-cli");
         assert!(!cfg.think);
+
+        let mut args = empty_args();
+        args.model = Some("from-cli".into());
+        let cfg = merge(args, parse_toml("[llm]\napi_key = \"\"").unwrap()).unwrap();
+        assert_eq!(cfg.api_key, None);
     }
 
     #[test]
