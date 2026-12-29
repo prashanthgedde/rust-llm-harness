@@ -7,7 +7,7 @@ Same as [stage 4](../4-streaming), plus an optional `web_search` tool.
 Network / HTTP / parse errors return as tool content (`error: ...`) so the model
 can recover — same as the other tools.
 
-`src/tools.rs` holds a `Tools` value (shared `reqwest::Client`, timezone, optional
-search creds) with `definitions()` and async `dispatch()`.
+`src/tools/` holds a `Tools` value (`Time`, optional `WebSearch`) with
+`definitions()` and async `dispatch()`.
 
 Run instructions: root [README](../../README.md#run).
