@@ -11,6 +11,11 @@ pub struct Tools {
     search: Option<WebSearch>,
 }
 
+fn parse<T: serde::de::DeserializeOwned>(args: &str) -> Result<T, String> {
+    let args = if args.trim().is_empty() { "{}" } else { args };
+    serde_json::from_str(args).map_err(|e| format!("invalid arguments: {e}"))
+}
+
 impl Tools {
     pub fn new(client: reqwest::Client, timezone: String, search: &Endpoint) -> Self {
         Self {
@@ -31,8 +36,8 @@ impl Tools {
     /// Execute a tool by name with its JSON arguments, returning the result text.
     pub async fn dispatch(&self, name: &str, arguments: &str) -> Result<String, String> {
         match (name, &self.search) {
-            ("get_current_time", _) => self.time.call(arguments),
-            ("web_search", Some(search)) => search.call(arguments).await,
+            ("get_current_time", _) => self.time.call(parse(arguments)?),
+            ("web_search", Some(search)) => search.call(parse(arguments)?).await,
             (other, _) => Err(format!("unknown tool: {other}")),
         }
     }
@@ -66,7 +71,10 @@ mod tests {
 
     #[test]
     fn definitions_omit_web_search_when_unconfigured() {
-        assert_eq!(tool_names(&tools_with_search(None, None)), ["get_current_time"]);
+        assert_eq!(
+            tool_names(&tools_with_search(None, None)),
+            ["get_current_time"]
+        );
     }
 
     #[test]
@@ -75,5 +83,19 @@ mod tests {
             tool_names(&tools_with_search(None, Some("tvly-test"))),
             ["get_current_time", "web_search"]
         );
+    }
+
+    #[test]
+    fn parse_blank_as_empty_object_and_missing_field_errors() {
+        #[derive(serde::Deserialize)]
+        struct Empty {}
+        assert!(parse::<Empty>("").is_ok());
+        assert!(parse::<Empty>("  \n").is_ok());
+
+        let err = match parse::<web_search::SearchArgs>("{}") {
+            Ok(_) => panic!("expected missing query to fail"),
+            Err(e) => e,
+        };
+        assert!(err.starts_with("invalid arguments"), "{err}");
     }
 }

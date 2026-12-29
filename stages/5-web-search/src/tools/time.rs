@@ -1,7 +1,14 @@
+use serde::Deserialize;
+
 use crate::datetime;
 
 pub struct Time {
     pub timezone: String,
+}
+
+#[derive(Deserialize)]
+pub struct TimeArgs {
+    pub timezone: Option<String>,
 }
 
 impl Time {
@@ -22,11 +29,10 @@ impl Time {
         })
     }
 
-    pub fn call(&self, args: &str) -> Result<String, String> {
-        let args: serde_json::Value =
-            serde_json::from_str(args).map_err(|e| format!("invalid arguments: {e}"))?;
-        let zone = args["timezone"]
-            .as_str()
+    pub fn call(&self, args: TimeArgs) -> Result<String, String> {
+        let zone = args
+            .timezone
+            .as_deref()
             .filter(|z| !z.is_empty())
             .unwrap_or(&self.timezone);
         Ok(datetime::now_in_zone(zone))
@@ -42,13 +48,17 @@ mod tests {
         let time = Time {
             timezone: "Asia/Kolkata".into(),
         };
-        let out = time.call("{}").unwrap();
+        let out = time.call(TimeArgs { timezone: None }).unwrap();
         assert!(
             out.contains("+05:30") || out.contains("IST"),
             "expected Kolkata offset/abbrev, got {out}"
         );
 
-        let out_empty = time.call(r#"{"timezone":""}"#).unwrap();
+        let out_empty = time
+            .call(TimeArgs {
+                timezone: Some("".into()),
+            })
+            .unwrap();
         assert!(
             out_empty.contains("+05:30") || out_empty.contains("IST"),
             "expected Kolkata offset/abbrev, got {out_empty}"

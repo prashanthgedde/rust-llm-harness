@@ -11,6 +11,12 @@ pub struct WebSearch {
 }
 
 #[derive(Deserialize)]
+pub struct SearchArgs {
+    pub query: String,
+    pub max_results: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct SearchResponse {
     results: Vec<SearchHit>,
 }
@@ -25,11 +31,7 @@ struct SearchHit {
 impl WebSearch {
     /// Returns `None` when the API key is missing or empty.
     pub fn from_endpoint(client: reqwest::Client, search: &Endpoint) -> Option<Self> {
-        let api_key = search
-            .api_key
-            .as_ref()
-            .filter(|k| !k.is_empty())?
-            .clone();
+        let api_key = search.api_key.as_ref().filter(|k| !k.is_empty())?.clone();
         let base_url = search
             .base_url
             .as_deref()
@@ -62,21 +64,18 @@ impl WebSearch {
         })
     }
 
-    pub async fn call(&self, args: &str) -> Result<String, String> {
-        let args: serde_json::Value =
-            serde_json::from_str(args).map_err(|e| format!("invalid arguments: {e}"))?;
-        let query = args["query"]
-            .as_str()
-            .filter(|q| !q.is_empty())
-            .ok_or_else(|| "query is required".to_string())?;
-        let max_results = args["max_results"].as_u64().unwrap_or(5).clamp(1, 5);
+    pub async fn call(&self, args: SearchArgs) -> Result<String, String> {
+        if args.query.is_empty() {
+            return Err("query is required".to_string());
+        }
+        let max_results = args.max_results.unwrap_or(5).clamp(1, 5);
 
         let response = self
             .client
             .post(format!("{}/search", self.base_url))
             .bearer_auth(&self.api_key)
             .timeout(Duration::from_secs(10))
-            .json(&serde_json::json!({ "query": query, "max_results": max_results }))
+            .json(&serde_json::json!({ "query": args.query, "max_results": max_results }))
             .send()
             .await
             .map_err(|e| format!("web_search request failed: {e}"))?;
@@ -131,12 +130,18 @@ mod tests {
 
         let base = server.base_url().trim_end_matches("/v1").to_string();
         let result = search_at(base, "tvly-test")
-            .call(r#"{"query":"rust async","max_results":3}"#)
+            .call(SearchArgs {
+                query: "rust async".into(),
+                max_results: Some(3),
+            })
             .await
             .unwrap();
 
         let recorded = server.recorded().await;
-        assert_eq!(recorded[0].authorization.as_deref(), Some("Bearer tvly-test"));
+        assert_eq!(
+            recorded[0].authorization.as_deref(),
+            Some("Bearer tvly-test")
+        );
         assert_eq!(recorded[0].body["query"], "rust async");
         assert_eq!(recorded[0].body["max_results"], 3);
 
@@ -157,7 +162,10 @@ mod tests {
         .await;
         let base = server.base_url().trim_end_matches("/v1").to_string();
         let err = search_at(base, "bad-key")
-            .call(r#"{"query":"x"}"#)
+            .call(SearchArgs {
+                query: "x".into(),
+                max_results: None,
+            })
             .await
             .unwrap_err();
         assert!(err.contains("401"), "{err}");
