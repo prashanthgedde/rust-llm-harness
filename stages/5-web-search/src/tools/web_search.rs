@@ -2,12 +2,10 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::config::Endpoint;
+use super::tavily::Tavily;
 
 pub struct WebSearch {
-    client: reqwest::Client,
-    base_url: String,
-    api_key: String,
+    tavily: Tavily,
 }
 
 #[derive(Deserialize)]
@@ -29,21 +27,8 @@ struct SearchHit {
 }
 
 impl WebSearch {
-    /// Returns `None` when the API key is missing or empty.
-    pub fn from_endpoint(client: reqwest::Client, search: &Endpoint) -> Option<Self> {
-        let api_key = search.api_key.as_ref().filter(|k| !k.is_empty())?.clone();
-        let base_url = search
-            .base_url
-            .as_deref()
-            .filter(|u| !u.is_empty())
-            .unwrap_or("https://api.tavily.com")
-            .trim_end_matches('/')
-            .to_string();
-        Some(Self {
-            client,
-            base_url,
-            api_key,
-        })
+    pub fn new(tavily: Tavily) -> Self {
+        Self { tavily }
     }
 
     pub fn definition() -> serde_json::Value {
@@ -71,20 +56,14 @@ impl WebSearch {
         let max_results = args.max_results.unwrap_or(5).clamp(1, 5);
 
         let response = self
-            .client
-            .post(format!("{}/search", self.base_url))
-            .bearer_auth(&self.api_key)
-            .timeout(Duration::from_secs(10))
-            .json(&serde_json::json!({ "query": args.query, "max_results": max_results }))
-            .send()
-            .await
-            .map_err(|e| format!("web_search request failed: {e}"))?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let text = response.text().await.unwrap_or_default();
-            return Err(format!("web_search HTTP {status}: {text}"));
-        }
+            .tavily
+            .post(
+                "search",
+                serde_json::json!({ "query": args.query, "max_results": max_results }),
+                Duration::from_secs(10),
+                "web_search",
+            )
+            .await?;
 
         let parsed: SearchResponse = response
             .json()
@@ -106,18 +85,21 @@ impl WebSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Endpoint;
     use fake_llm::{FakeLlmServer, ScriptedResponse};
 
     fn search_at(base_url: String, api_key: &str) -> WebSearch {
-        WebSearch::from_endpoint(
-            reqwest::Client::new(),
-            &Endpoint {
-                base_url: Some(base_url),
-                api_key: Some(api_key.into()),
-                model: None,
-            },
+        WebSearch::new(
+            Tavily::from_endpoint(
+                reqwest::Client::new(),
+                &Endpoint {
+                    base_url: Some(base_url),
+                    api_key: Some(api_key.into()),
+                    model: None,
+                },
+            )
+            .expect("api_key present"),
         )
-        .expect("api_key present")
     }
 
     #[tokio::test]
