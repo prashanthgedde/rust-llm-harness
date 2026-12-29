@@ -7,7 +7,7 @@ pub struct Time {
 }
 
 #[derive(Deserialize)]
-pub struct TimeArgs {
+pub(super) struct TimeArgs {
     pub timezone: Option<String>,
 }
 

@@ -11,9 +11,9 @@ pub struct WebSearch {
 }
 
 #[derive(Deserialize)]
-pub struct SearchArgs {
+pub(super) struct SearchArgs {
     pub query: String,
-    pub max_results: Option<u64>,
+    pub max_results: Option<u8>,
 }
 
 #[derive(Deserialize)]
